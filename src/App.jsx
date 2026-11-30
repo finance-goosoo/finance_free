@@ -332,6 +332,8 @@ export default function App() {
   // Investment memos: { "2026.6월": { "주식+달러+금": "손익률 13%", ... } }
   const [investMemos, setInvestMemos] = useState({});
   const [editingItem, setEditingItem] = useState(null); // asset name being edited
+  const [copyingPrev, setCopyingPrev] = useState(false); // 지난달 값 가져오는 중
+  const [assetHover, setAssetHover] = useState(null); // 자산 추이 그래프에서 마우스를 올린 달
   const [itemDraft, setItemDraft] = useState("");
 
   // Asset editing
@@ -540,6 +542,36 @@ export default function App() {
   }, [assets, assetItems, month]);
 
   const hiddenItems = useMemo(() => assetItems.filter((i) => i.hidden), [assetItems]);
+
+  // ── 입력 중인 달 판별 ──
+  // 직전 기록 달에 있던 항목(숨김·부채 제외) 중 해당 달에 아직 금액이 없는 항목들
+  const missingFor = useCallback((m) => {
+    const cur = parseMonthKey(m);
+    const prevs = allMonths.filter((x) => parseMonthKey(x) < cur && assets.some((a) => a.month === x && groupOf(a.name) !== "debt"));
+    const pm = prevs.length ? prevs[prevs.length - 1] : null;
+    if (!pm) return [];
+    const have = new Set(assets.filter((a) => a.month === m).map((a) => a.name));
+    return assets
+      .filter((a) => a.month === pm && groupOf(a.name) !== "debt" && !have.has(a.name) && !assetItems.find((i) => i.name === a.name)?.hidden)
+      .map((a) => ({ name: a.name, amount: a.amount, grp: groupOf(a.name), from: pm }));
+  }, [assets, allMonths, assetItems, groupOf]);
+  const missingNow = useMemo(() => missingFor(month), [missingFor, month]);
+  const assetIncomplete = mAst.length > 0 && missingNow.length > 0;
+  const savingsIncomplete = missingNow.some((x) => x.grp === "savings");
+  const investIncomplete = missingNow.some((x) => x.grp === "invest");
+
+  // 비어 있는 항목만 직전 달 값으로 한 번에 채우기 (이미 입력한 항목은 건드리지 않음)
+  async function copyPrevAssets() {
+    const rows = missingNow.map((x) => ({ name: x.name, month, amount: x.amount }));
+    if (!rows.length || copyingPrev) return;
+    const from = missingNow[0].from;
+    if (!window.confirm(from + " 값으로 " + rows.length + "개 항목을 채울까요?\n\n이미 입력한 항목은 그대로 두고, 비어 있는 항목만 채워요.")) return;
+    // 공유용: 이 기기에 바로 저장 (서버 없음)
+    setAssets((prev) => [
+      ...prev.filter((a) => !(a.month === month && rows.some((r) => r.name === a.name))),
+      ...rows.map((r) => ({ ...r, id: uid() })),
+    ]);
+  }
 
   // For current month: get existing values, or 0 for template items
   const currentSavings = useMemo(() => {
@@ -1134,7 +1166,12 @@ export default function App() {
             <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600 }}>{month} 총 자산</div>
             <div style={{ fontSize: 24, fontWeight: 800, color: "#0f172a", marginTop: 2 }}>{wonShort(totAst)}</div>
             <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
-              {prevAst && totAst > 0 && (() => {
+              {assetIncomplete && (
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#b45309", background: "#fef3c7", padding: "2px 8px", borderRadius: 4 }}>
+                  입력 중 · {mAst.length}/{mAst.length + missingNow.length}개
+                </span>
+              )}
+              {prevAst && totAst > 0 && !assetIncomplete && (() => {
                 const b = pctBadge(totAst, prevAst.total);
                 return b ? (
                   <span style={{ fontSize: 11, fontWeight: 700, color: b.color, background: b.bg, padding: "2px 8px", borderRadius: 4 }}>
@@ -1142,7 +1179,7 @@ export default function App() {
                   </span>
                 ) : null;
               })()}
-              {janAst && totAst > 0 && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
+              {janAst && totAst > 0 && !assetIncomplete && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
                 const b = pctBadge(totAst, janAst.total);
                 return b ? (
                   <span style={{ fontSize: 11, fontWeight: 700, color: "#6366f1", background: "#eef2ff", padding: "2px 8px", borderRadius: 4 }}>
@@ -1153,6 +1190,27 @@ export default function App() {
             </div>
           </div>
 
+          {/* 지난달 값 가져오기 */}
+          {missingNow.length > 0 && (
+            <div style={{ ...card, background: "#fffbeb", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#92400e" }}>
+                  미입력 항목 {missingNow.length}개
+                </div>
+                <div style={{ fontSize: 11, color: "#a16207", marginTop: 2, lineHeight: 1.5 }}>
+                  {missingNow[0].from.replace(/^\d+\./, "")} 값으로 한 번에 채워요
+                </div>
+              </div>
+              <button
+                onClick={copyPrevAssets}
+                disabled={copyingPrev}
+                style={{ flexShrink: 0, padding: "8px 12px", borderRadius: 8, border: "none", background: "#f59e0b", color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer", opacity: copyingPrev ? 0.6 : 1 }}
+              >
+                {copyingPrev ? "채우는 중…" : missingNow[0].from.replace(/^\d+\./, "") + " 값 가져오기"}
+              </button>
+            </div>
+          )}
+
           {/* Asset Trend Chart */}
           {assetTrend.length > 1 && (
             <div style={card}>
@@ -1160,8 +1218,12 @@ export default function App() {
                 <span style={{ fontSize: 12, fontWeight: 700, color: "#334155" }}>자산 추이 {month.match(/^(\d+)\./)?.[1]}년</span>
               </div>
               {(() => {
-                const maxVal = Math.max(...assetTrend.map((d) => d.total));
-                const minVal = Math.min(...assetTrend.map((d) => d.total));
+                // 입력 중인 달은 눈금 계산에서 제외 (다른 달 선이 납작해지지 않게)
+                const incSet = new Set(assetTrend.filter((d) => missingFor(d.month).length > 0).map((d) => d.month));
+                const scaleSrc = assetTrend.filter((d) => !incSet.has(d.month));
+                const scaleVals = (scaleSrc.length ? scaleSrc : assetTrend).map((d) => d.total);
+                const maxVal = Math.max(...scaleVals);
+                const minVal = Math.min(...scaleVals);
                 const range = maxVal - minVal || 1;
                 const padTop = 28;
                 const padBot = 18;
@@ -1173,9 +1235,15 @@ export default function App() {
                 const usableW = W - padL - padR;
                 const pts = assetTrend.map((d, i) => {
                   const x = padL + (assetTrend.length === 1 ? usableW / 2 : (i / (assetTrend.length - 1)) * usableW);
-                  const y = padTop + bodyH - ((d.total - minVal) / range) * bodyH;
-                  return { x, y, ...d };
+                  const rawY = padTop + bodyH - ((d.total - minVal) / range) * bodyH;
+                  return { x, y: Math.min(padTop + bodyH, Math.max(padTop, rawY)), ...d, incomplete: incSet.has(d.month) };
                 });
+                // 입력 중인 달은 값이 아직 정해지지 않았으니 직전 달 높이에 점선으로 이어서 표시
+                pts.forEach((p, i) => { if (p.incomplete) p.y = i > 0 ? pts[i - 1].y : padTop + bodyH / 2; });
+                // 짧은 금액 표기: 2.55억 / 792만
+                const shortAmt = (v) => v >= 100000000
+                  ? (v / 100000000).toFixed(2).replace(/\.?0+$/, "") + "억"
+                  : Math.round(v / 10000).toLocaleString() + "만";
                 const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
                 const areaPath = linePath + ` L ${pts[pts.length - 1].x} ${padTop + bodyH} L ${pts[0].x} ${padTop + bodyH} Z`;
                 return (
@@ -1188,16 +1256,36 @@ export default function App() {
                     </defs>
                     {/* Area fill */}
                     <path d={areaPath} fill="url(#assetGrad)" opacity="0.12" />
-                    {/* Line */}
-                    <path d={linePath} fill="none" stroke="#6366f1" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+                    {/* Line: 입력 중인 달과 이어지는 구간은 점선 */}
+                    {pts.slice(1).map((p, i) => {
+                      const a = pts[i];
+                      const dashed = a.incomplete || p.incomplete;
+                      return (
+                        <line key={"seg" + i} x1={a.x} y1={a.y} x2={p.x} y2={p.y}
+                          stroke={dashed ? "#c7d2fe" : "#6366f1"} strokeWidth="2.5" strokeLinecap="round"
+                          strokeDasharray={dashed ? "4 4" : undefined} />
+                      );
+                    })}
                     {/* Dots + value labels + month labels */}
                     {pts.map((p, i) => {
                       const isCur = p.month === month;
+                      const slot = pts.length > 1 ? usableW / (pts.length - 1) : usableW;
                       return (
-                        <g key={i}>
-                          <circle cx={p.x} cy={p.y} r={isCur ? 5 : 3.5} fill={isCur ? "#6366f1" : "#a5b4fc"} stroke="#fff" strokeWidth="2" />
-                          <text x={p.x} y={p.y - 10} textAnchor="middle" fontSize="9" fontWeight="700" fill="#6366f1">
-                            {wonShort(p.total)}
+                        <g key={i}
+                          onClick={() => { setMonth(p.month); setEditingItem(null); }}
+                          onMouseEnter={() => setAssetHover(p.month)}
+                          onMouseLeave={() => setAssetHover(null)}
+                          style={{ cursor: "pointer" }}>
+                          {/* 점 주변을 눌러도 선택되도록 넓은 투명 영역 */}
+                          <rect x={p.x - slot / 2} y={0} width={slot} height={chartH} fill="transparent" />
+                          {p.incomplete ? (
+                            <circle cx={p.x} cy={p.y} r={isCur ? 5.5 : 4} fill="#fff" stroke={isCur ? "#f59e0b" : "#c7d2fe"} strokeWidth="2" strokeDasharray="2 2" />
+                          ) : (
+                            <circle cx={p.x} cy={p.y} r={isCur ? 5.5 : 3.5} fill={isCur ? "#6366f1" : "#a5b4fc"} stroke="#fff" strokeWidth="2" />
+                          )}
+                          <text x={p.x} y={p.incomplete && p.y + 18 <= padTop + bodyH + 2 ? p.y + 18 : p.y - 10} textAnchor="middle" fontSize={isCur ? 10.5 : 8.5} fontWeight={isCur ? 800 : 600}
+                            fill={p.incomplete ? "#d97706" : isCur ? "#4f46e5" : "#94a3b8"}>
+                            {p.incomplete ? "입력 중" : shortAmt(p.total)}
                           </text>
                           <text x={p.x} y={chartH - 3} textAnchor="middle" fontSize="10" fontWeight={isCur ? 800 : 500} fill={isCur ? "#0f172a" : "#94a3b8"}>
                             {p.month.replace(/^\d+\./, "")}
@@ -1205,6 +1293,33 @@ export default function App() {
                         </g>
                       );
                     })}
+                    {/* 마우스를 올린 달의 정확한 금액 (만원 단위) */}
+                    {(() => {
+                      const hp = pts.find((p) => p.month === assetHover);
+                      if (!hp) return null;
+                      const label = (hp.incomplete ? "입력 중 · " : "") + wonShort(hp.total);
+                      const textW = [...label].reduce((w, ch) => w + (/[가-힣]/.test(ch) ? 10.5 : ch === " " ? 3.5 : 6.4), 0);
+                      const boxW = textW + 16, boxH = 22;
+                      const bx = Math.min(W - boxW - 2, Math.max(2, hp.x - boxW / 2));
+                      // 말풍선이 걸치는 범위의 숫자들을 가리지 않도록 위치 계산
+                      const labelBelow = (q) => q.incomplete && q.y + 18 <= padTop + bodyH + 2;
+                      const span = pts.filter((q) => q.x >= bx - 16 && q.x <= bx + boxW + 16);
+                      const topLimit = Math.min(...span.map((q) => (labelBelow(q) ? q.y - 6 : q.y - 22)));
+                      const bottomLimit = Math.max(...span.map((q) => (labelBelow(q) ? q.y + 22 : q.y + 6)));
+                      const aboveY = topLimit - 3 - boxH;
+                      const belowY = bottomLimit + 3;
+                      // 왼쪽 위엔 "자산 추이" 제목이 있으니, 제목이 없는 구역에서만 위 여백을 더 씀
+                      const minTop = bx > 140 ? -30 : -10;
+                      const by = aboveY >= minTop ? aboveY
+                        : belowY + boxH <= chartH - 14 ? belowY
+                        : Math.max(minTop, aboveY);
+                      return (
+                        <g style={{ pointerEvents: "none" }}>
+                          <rect x={bx} y={by} width={boxW} height={boxH} rx="6" fill="#0f172a" opacity="0.92" />
+                          <text x={bx + boxW / 2} y={by + 15} textAnchor="middle" fontSize="11" fontWeight="700" fill="#fff">{label}</text>
+                        </g>
+                      );
+                    })()}
                   </svg>
                 );
               })()}
@@ -1222,7 +1337,10 @@ export default function App() {
 
               {/* ── Ratio Bar: 예적금 vs 투자 ── */}
               <div style={card}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: "#334155", marginBottom: 12 }}>자산 구성</div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 12 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: "#334155" }}>자산 구성</span>
+                  {assetIncomplete && <span style={{ fontSize: 10, fontWeight: 600, color: "#d97706" }}>입력 중이라 비율이 정확하지 않아요</span>}
+                </div>
                 {/* Stacked bar */}
                 {(totSavings + totInvest) > 0 && (
                   <>
@@ -1280,11 +1398,12 @@ export default function App() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
                       <span style={{ fontSize: 12, fontWeight: 700, color: "#3b82f6" }}>예적금</span>
-                      {prevAst && totSavings > 0 && (() => {
+                      {savingsIncomplete && totSavings > 0 && <span style={{ fontSize: 10, fontWeight: 700, color: "#d97706" }}>입력 중</span>}
+                      {prevAst && totSavings > 0 && !savingsIncomplete && (() => {
                         const b = pctBadge(totSavings, prevAst.savings);
                         return b ? <span style={{ fontSize: 10, fontWeight: 700, color: b.color }}>{"전월" + b.text}</span> : null;
                       })()}
-                      {janAst && totSavings > 0 && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
+                      {janAst && totSavings > 0 && !savingsIncomplete && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
                         const b = pctBadge(totSavings, janAst.savings);
                         return b ? <span style={{ fontSize: 10, fontWeight: 600, color: "#6366f1" }}>연간 {b.text}</span> : null;
                       })()}
@@ -1365,7 +1484,7 @@ export default function App() {
                             + 메모 추가
                           </div>
                         )}
-                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?(a.amount>a.prevAmt?" ▲":" ▼"):""}</span></div>)}
+                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#059669":"#dc2626",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
                         {/* Edit mode */}
                         {isEditing && (
                           <div style={{ marginTop: 6, marginLeft: 12 }}>
@@ -1445,11 +1564,12 @@ export default function App() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
                       <span style={{ fontSize: 12, fontWeight: 700, color: "#8b5cf6" }}>투자</span>
-                      {prevAst && totInvest > 0 && (() => {
+                      {investIncomplete && totInvest > 0 && <span style={{ fontSize: 10, fontWeight: 700, color: "#d97706" }}>입력 중</span>}
+                      {prevAst && totInvest > 0 && !investIncomplete && (() => {
                         const b = pctBadge(totInvest, prevAst.invest);
                         return b ? <span style={{ fontSize: 10, fontWeight: 700, color: b.color }}>{"전월" + b.text}</span> : null;
                       })()}
-                      {janAst && totInvest > 0 && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
+                      {janAst && totInvest > 0 && !investIncomplete && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
                         const b = pctBadge(totInvest, janAst.invest);
                         return b ? <span style={{ fontSize: 10, fontWeight: 600, color: "#6366f1" }}>연간 {b.text}</span> : null;
                       })()}
@@ -1531,7 +1651,7 @@ export default function App() {
                             + 메모 추가
                           </div>
                         )}
-                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?(a.amount>a.prevAmt?" ▲":" ▼"):""}</span></div>)}
+                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#059669":"#dc2626",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
                         {/* Edit mode */}
                         {isEditing && (
                           <div style={{ marginTop: 6, marginLeft: 12 }}>
